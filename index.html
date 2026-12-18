@@ -16,6 +16,14 @@
     .hidden-page { display: none; }
     .active-nav { background-color: #16a34a !important; color: white !important; }
     .active-owner-tab { background-color: #7e22ce !important; color: white !important; }
+    .pos-card-selected {
+      border-color: #16a34a !important;
+      background-color: #dcfce7 !important;
+      box-shadow: 0 0 0 2px #16a34a;
+    }
+    .dark .pos-card-selected {
+      background-color: rgba(22, 163, 74, 0.25) !important;
+    }
 
     /* Subtle App Watermark (Powered by AS Cloud) */
     .app-watermark {
@@ -260,6 +268,9 @@
         <div class="flex flex-wrap justify-between items-center mb-4 gap-2">
           <h2 class="text-xl md:text-2xl font-bold">Cashier POS (බිල්පත් නිකුත් කිරීම)</h2>
           <div class="flex flex-wrap gap-2">
+            <span class="text-xs bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 px-3 py-1.5 rounded-full font-medium">
+              <i class="fa-solid fa-arrows-up-down-left-right mr-1"></i>Arrows: Move | Enter: Add/Confirm
+            </span>
             <span class="text-xs bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 px-3 py-1.5 rounded-full font-medium">
               <i class="fa-solid fa-keyboard mr-1"></i>Shift: Print & Drawer | Ctrl+A: Drawer
             </span>
@@ -460,15 +471,15 @@
           </div>
         </div>
 
-        <!-- Daily Folder Backup Card -->
+        <!-- End-of-Day Folder Backup Card -->
         <div class="bg-white dark:bg-gray-800 p-5 rounded-xl shadow mb-6 border-l-4 border-emerald-600">
           <div class="flex flex-wrap justify-between items-start gap-3 mb-3">
             <div>
               <h3 class="text-base font-bold text-emerald-700 dark:text-emerald-400">
-                <i class="fa-solid fa-folder-tree mr-2"></i>Daily PC Folder Backup (Statements & Item List)
+                <i class="fa-solid fa-folder-tree mr-2"></i>End-of-Day PC Folder Backup (Statements & Item List)
               </h3>
               <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                දිනපතා Statement සහ Item List වෙන වෙනම PC folders දෙකකට save වේ. Chrome/Edge වල folders select කරන්න; වෙනත් browser වල downloads ලෙස වැටේ.
+                දිනපතා රාත්‍රී 9:00 (21:00 LK) ට පසු හෝ tab එක වසන විට Statement සහ Item List වෙන වෙනම PC folders දෙකකට save වේ.
               </p>
             </div>
             <div class="text-right text-xs">
@@ -785,6 +796,7 @@
   <script>
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyN7m99Y2tXO4tEcADrd5wwuKKqaQPNl2lImUmI_L6XdSjnDOqPcjHuYaY17QItbPZymQ/exec';
     const LK_TIMEZONE = 'Asia/Colombo';
+    const EOD_BACKUP_HOUR = 21; // රාත්‍රී 9:00 (21:00 LK)
 
     function getLkDateParts(date = new Date()) {
       const parts = new Intl.DateTimeFormat('en-CA', {
@@ -792,6 +804,12 @@
       }).formatToParts(date);
       const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
       return { isoDate: `${map.year}-${map.month}-${map.day}`, monthKey: `${map.year}-${map.month}` };
+    }
+    function getLkHourNow() {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: LK_TIMEZONE, hour: '2-digit', hour12: false
+      }).formatToParts(new Date());
+      return parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
     }
     function formatLkDate(date = new Date()) {
       return new Intl.DateTimeFormat('en-LK', { timeZone: LK_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
@@ -823,6 +841,8 @@
     let drawerPassword = localStorage.getItem('fm_drawer_pass') || '0000';
     let currentOwnerTab = 'daily';
     let cart = [];
+    let currentFilteredProducts = [];
+    let selectedPosIndex = -1;
     let weeklyChartInstance = null;
     let ownerAutoSyncTimer = null;
 
@@ -963,6 +983,14 @@
       localStorage.setItem('fm_daily_backup_time', nowTime);
       updateBackupUi();
       if (force) alert(`Daily backup complete (${isoDate}):\n• ${stmtFile} (${m1})\n• ${itemFile} (${m2})`);
+    }
+
+    function checkEndOfDayBackup() {
+      const { isoDate } = getLkDateParts();
+      if (localStorage.getItem('fm_daily_backup_date') === isoDate) return;
+      if (getLkHourNow() >= EOD_BACKUP_HOUR) {
+        runDailyFolderBackup(false);
+      }
     }
 
     // Slide-out Sidebar
@@ -1175,8 +1203,8 @@
       if (pageId === 'expenses') renderExpensesPage();
     }
 
-    document.getElementById('pos-code-input').addEventListener('keypress', (e) => { if (e.key === 'Enter') addByCode(); });
-    document.getElementById('pos-code-qty').addEventListener('keypress', (e) => { if (e.key === 'Enter') addByCode(); });
+    document.getElementById('pos-code-input').addEventListener('keypress', (e) => { if (e.key === 'Enter') { e.preventDefault(); addByCode(); } });
+    document.getElementById('pos-code-qty').addEventListener('keypress', (e) => { if (e.key === 'Enter') { e.preventDefault(); addByCode(); } });
 
     // Secret 3-Click Logo Trigger
     let logoClicks = 0, logoTimer = null;
@@ -1427,15 +1455,40 @@
     }
 
     // Cashier POS
+    function getPosGridColumns() {
+      const grid = document.getElementById('pos-products-grid');
+      if (!grid || !grid.children.length) return 1;
+      const firstTop = grid.children[0].offsetTop;
+      let cols = 0;
+      for (const el of grid.children) {
+        if (el.offsetTop === firstTop) cols++;
+        else break;
+      }
+      return cols || 1;
+    }
+
+    function updatePosSelectionHighlight() {
+      const cards = document.querySelectorAll('#pos-products-grid > div[data-pos-idx]');
+      cards.forEach((card, i) => {
+        if (i === selectedPosIndex) {
+          card.classList.add('pos-card-selected');
+          card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } else {
+          card.classList.remove('pos-card-selected');
+        }
+      });
+    }
+
     function renderPosProducts() {
       const query = document.getElementById('pos-search').value.toLowerCase();
-      const filtered = products.filter(p => (p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query))) && p.qty > 0);
-      document.getElementById('pos-products-grid').innerHTML = filtered.map(p => {
+      currentFilteredProducts = products.filter(p => (p.name.toLowerCase().includes(query) || (p.code && p.code.toLowerCase().includes(query))) && p.qty > 0);
+      if (selectedPosIndex >= currentFilteredProducts.length) selectedPosIndex = currentFilteredProducts.length - 1;
+      document.getElementById('pos-products-grid').innerHTML = currentFilteredProducts.map((p, idx) => {
         const disc = Number(p.discount || 0);
         const pct = p.discountPercent !== undefined && Number(p.discountPercent) > 0
           ? Number(p.discountPercent) : (p.price > 0 && disc > 0 ? (disc / p.price) * 100 : 0);
         return `
-        <div onclick="promptAddToCart(${p.id})" class="border dark:border-gray-700 p-3 rounded-xl cursor-pointer hover:border-green-500 hover:bg-green-50 dark:hover:bg-gray-700/60 transition">
+        <div data-pos-idx="${idx}" onclick="selectedPosIndex = ${idx}; updatePosSelectionHighlight(); promptAddToCart(${p.id})" class="border dark:border-gray-700 p-3 rounded-xl cursor-pointer hover:border-green-500 hover:bg-green-50 dark:hover:bg-gray-700/60 transition ${idx === selectedPosIndex ? 'pos-card-selected' : ''}">
           <div class="flex justify-between items-center mb-1">
             <span class="text-[11px] font-mono bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded font-bold">${p.code || '-'}</span>
             <span class="text-xs text-gray-500 dark:text-gray-400">${Number(p.qty)} ${p.unit || 'pcs'}</span>
@@ -1561,12 +1614,12 @@
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
               <button onclick="stepCartQty(${item.id}, -${stepVal})" class="w-7 h-7 rounded bg-gray-200 dark:bg-gray-700 font-bold text-sm">-</button>
-              <input type="number" step="0.01" min="0.01" value="${item.qty}" onchange="updateCartQty(${item.id}, this.value)" class="w-16 h-7 text-center text-xs font-bold border dark:border-gray-600 dark:bg-gray-700 rounded">
+              <input type="number" step="0.01" min="0.01" value="${item.qty}" data-cart-nav="1" onchange="updateCartQty(${item.id}, this.value)" class="w-16 h-7 text-center text-xs font-bold border dark:border-gray-600 dark:bg-gray-700 rounded focus:ring-2 focus:ring-green-500">
               <button onclick="stepCartQty(${item.id}, ${stepVal})" class="w-7 h-7 rounded bg-gray-200 dark:bg-gray-700 font-bold text-sm">+</button>
               <span class="text-xs text-gray-500 ml-0.5">${item.unit}</span>
               <div class="ml-auto flex items-center gap-1">
-                <input type="number" step="0.1" min="0" max="100" value="${pct > 0 ? pct.toFixed(1) : ''}" placeholder="%" onchange="updateCartDiscountPercent(${item.id}, this.value)" class="w-14 h-7 text-right text-xs font-bold border border-amber-300 dark:border-amber-700 dark:bg-gray-700 rounded px-1">
-                <input type="number" step="0.01" min="0" value="${disc > 0 ? disc.toFixed(2) : ''}" placeholder="Rs" onchange="updateCartDiscount(${item.id}, this.value)" class="w-16 h-7 text-right text-xs font-bold border border-amber-300 dark:border-amber-700 dark:bg-gray-700 rounded px-1">
+                <input type="number" step="0.1" min="0" max="100" value="${pct > 0 ? pct.toFixed(1) : ''}" placeholder="%" data-cart-nav="1" onchange="updateCartDiscountPercent(${item.id}, this.value)" class="w-14 h-7 text-right text-xs font-bold border border-amber-300 dark:border-amber-700 dark:bg-gray-700 rounded px-1 focus:ring-2 focus:ring-green-500">
+                <input type="number" step="0.01" min="0" value="${disc > 0 ? disc.toFixed(2) : ''}" placeholder="Rs" data-cart-nav="1" onchange="updateCartDiscount(${item.id}, this.value)" class="w-16 h-7 text-right text-xs font-bold border border-amber-300 dark:border-amber-700 dark:bg-gray-700 rounded px-1 focus:ring-2 focus:ring-green-500">
               </div>
             </div>
             <div class="flex justify-between text-[11px] text-amber-700 dark:text-amber-400 pl-1">
@@ -1672,7 +1725,6 @@
       renderPosProducts(); renderCart();
 
       openCashDrawer('Bill ' + billNo);
-      runDailyFolderBackup(false);
       setTimeout(() => { window.print(); }, 150);
     }
 
@@ -1767,6 +1819,117 @@
       document.getElementById('owner-total-stock-exp').textContent = `Rs. ${totalStockExp.toFixed(2)}`;
     }
 
+    // CASHIER KEYBOARD NAVIGATION (Arrow Keys + Enter)
+    function handleCashierKeyNav(e) {
+      const cashierPage = document.getElementById('page-cashier');
+      if (!cashierPage || cashierPage.classList.contains('hidden-page')) return false;
+      if (e.ctrlKey || e.altKey || e.metaKey) return false;
+
+      const active = document.activeElement;
+      const codeInput = document.getElementById('pos-code-input');
+      const qtyInput = document.getElementById('pos-code-qty');
+      const searchInput = document.getElementById('pos-search');
+      const cashInput = document.getElementById('pos-cash-paid');
+      const isArrow = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key);
+
+      if (active === codeInput) {
+        if (e.key === 'ArrowRight') { e.preventDefault(); qtyInput.focus(); qtyInput.select(); return true; }
+        if (e.key === 'ArrowDown') { e.preventDefault(); searchInput.focus(); return true; }
+      } else if (active === qtyInput) {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); codeInput.focus(); codeInput.select(); return true; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); searchInput.focus(); return true; }
+        if (e.key === 'ArrowDown') { e.preventDefault(); searchInput.focus(); return true; }
+      } else if (active === searchInput) {
+        if (e.key === 'ArrowUp') { e.preventDefault(); codeInput.focus(); codeInput.select(); return true; }
+        if (e.key === 'ArrowDown' && currentFilteredProducts.length > 0) {
+          e.preventDefault();
+          searchInput.blur();
+          selectedPosIndex = 0;
+          updatePosSelectionHighlight();
+          return true;
+        }
+        if (e.key === 'Enter' && currentFilteredProducts.length > 0) {
+          e.preventDefault();
+          const idx = selectedPosIndex >= 0 ? selectedPosIndex : 0;
+          const prod = currentFilteredProducts[idx];
+          if (prod) { promptAddToCart(prod.id); }
+          return true;
+        }
+      } else if (active === cashInput) {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const cartInputs = document.querySelectorAll('#pos-cart-items input[data-cart-nav]');
+          if (cartInputs.length > 0) { cartInputs[cartInputs.length - 1].focus(); cartInputs[cartInputs.length - 1].select(); }
+          else { codeInput.focus(); }
+          return true;
+        }
+        if (e.key === 'Enter') { e.preventDefault(); checkout(); return true; }
+      }
+
+      if (active && active.matches('#pos-cart-items input[data-cart-nav]')) {
+        const cartInputs = Array.from(document.querySelectorAll('#pos-cart-items input[data-cart-nav]'));
+        const idx = cartInputs.indexOf(active);
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          if (idx < cartInputs.length - 1) { cartInputs[idx + 1].focus(); cartInputs[idx + 1].select(); }
+          else { cashInput.focus(); cashInput.select(); }
+          return true;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          if (idx > 0) { cartInputs[idx - 1].focus(); cartInputs[idx - 1].select(); }
+          else { searchInput.focus(); }
+          return true;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (idx + 3 < cartInputs.length) { cartInputs[idx + 3].focus(); cartInputs[idx + 3].select(); }
+          else { cashInput.focus(); cashInput.select(); }
+          return true;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (idx - 3 >= 0) { cartInputs[idx - 3].focus(); cartInputs[idx - 3].select(); }
+          else { codeInput.focus(); }
+          return true;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          active.blur();
+          codeInput.focus();
+          return true;
+        }
+      }
+
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        if (isArrow && currentFilteredProducts.length > 0) {
+          e.preventDefault();
+          const cols = getPosGridColumns();
+          if (selectedPosIndex < 0) selectedPosIndex = 0;
+          else if (e.key === 'ArrowRight') selectedPosIndex = Math.min(currentFilteredProducts.length - 1, selectedPosIndex + 1);
+          else if (e.key === 'ArrowLeft') {
+            if (selectedPosIndex === 0) { selectedPosIndex = -1; searchInput.focus(); }
+            else selectedPosIndex = Math.max(0, selectedPosIndex - 1);
+          } else if (e.key === 'ArrowDown') {
+            selectedPosIndex = Math.min(currentFilteredProducts.length - 1, selectedPosIndex + cols);
+          } else if (e.key === 'ArrowUp') {
+            if (selectedPosIndex - cols < 0) { selectedPosIndex = -1; searchInput.focus(); }
+            else selectedPosIndex = Math.max(0, selectedPosIndex - cols);
+          }
+          updatePosSelectionHighlight();
+          return true;
+        }
+        if (e.key === 'Enter' && selectedPosIndex >= 0 && currentFilteredProducts[selectedPosIndex]) {
+          e.preventDefault();
+          const prod = currentFilteredProducts[selectedPosIndex];
+          promptAddToCart(prod.id);
+          return true;
+        }
+      }
+      return false;
+    }
+
     // GLOBAL KEYBOARD SHORTCUTS & HARDWARE SCANNER LISTENER
     let hwScanBuffer = '', hwScanTimer = null;
     document.addEventListener('keydown', (e) => {
@@ -1781,6 +1944,9 @@
           e.preventDefault(); checkout(); return;
         }
       }
+
+      if (handleCashierKeyNav(e)) return;
+
       const tag = (e.target.tagName || '').toLowerCase();
       const isPosCodeInput = e.target.id === 'pos-code-input';
       if ((tag === 'input' || tag === 'textarea' || tag === 'select') && !isPosCodeInput) return;
@@ -1809,6 +1975,12 @@
         hwScanTimer = setTimeout(() => { hwScanBuffer = ''; }, 120);
       }
     });
+
+    // End-of-day backup on tab close / interval
+    window.addEventListener('beforeunload', () => {
+      checkEndOfDayBackup();
+    });
+    setInterval(checkEndOfDayBackup, 5 * 60 * 1000);
 
     // Initialize
     applyDarkMode(localStorage.getItem('fm_dark_mode') === '1');
